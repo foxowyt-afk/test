@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script src="js/theme-init.js"></script>
+    <title>Start</title>
+    <!-- TEN STYL BEZ ZMIAN -->
+    <style>
+      /* ... cały styl bez zmian ... */
+    </style>
+    <link rel="manifest" href="manifest.json" />
+    <link rel="stylesheet" href="css/guard.css" />
+    <script src="js/guard.js" defer></script>
+    <script src="js/theme.js" defer></script>
+  </head>
+  <body>
+    <!-- TEN HTML BEZ ZMIAN -->
+    <div id="desktopView"></div>
+    <div id="mobileView" style="display: contents;">
+        <!-- ... reszta bez zmian ... -->
+    </div>
+
+    <script>
+      const isDesktopDevice = window.innerWidth > 1024 || (!('ontouchstart' in window) && navigator.maxTouchPoints === 0) || screen.width > 1200;
+
+      if (isDesktopDevice) {
+          document.getElementById('mobileView').style.display = 'none';
+          document.getElementById('desktopView').style.display = 'block';
+          window.location.replace("https://www.jw.org/pl/");
+      }
+
+      // Redirect startowy zależny od aktywacji
+      const ACTIVATION_FLAG_KEY = "activation-complete";
+      const ACTIVATION_HASH_BACKUP_KEY = "activation-hash-backup";
+      const ACTIVATION_DEVICE_COOKIE_KEY = "activation-device-id";
+      const ACTIVATION_DB_NAME = "access-control";
+      const ACTIVATION_STORE_NAME = "auth";
+      const DEVICE_KEY = "device-id";
+      const SUPABASE_URL = "https://vedhiejzypkasavqsuxk.supabase.co";
+      const SUPABASE_ANON_KEY = "sb_publishable_xFk-N6tsh2fgjkmU9ZKlsg_V0LDNdAX";
+
+      function getCookieValue(name) {
+        try {
+          const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const match = document.cookie.match(new RegExp(`(?:^|; )${escaped}=([^;]*)`));
+          return match ? decodeURIComponent(match[1]) : "";
+        } catch (_) {
+          return "";
+        }
+      }
+
+      function restoreActivationFromCookie() {
+        try {
+          if (document.cookie.indexOf("app_device_ok=1") === -1) return;
+          if (localStorage.getItem(ACTIVATION_FLAG_KEY) !== "1") {
+            localStorage.setItem(ACTIVATION_FLAG_KEY, "1");
+          }
+          const backup = getCookieValue(ACTIVATION_HASH_BACKUP_KEY);
+          if (backup && !localStorage.getItem(ACTIVATION_HASH_BACKUP_KEY)) {
+            localStorage.setItem(ACTIVATION_HASH_BACKUP_KEY, backup);
+          }
+          const cookieDeviceId = getCookieValue(ACTIVATION_DEVICE_COOKIE_KEY);
+          if (cookieDeviceId && !localStorage.getItem(DEVICE_KEY)) {
+            localStorage.setItem(DEVICE_KEY, cookieDeviceId);
+          }
+        } catch (_) {}
+      }
+
+      function getDeviceIdForVerification() {
+        try {
+          const stored = localStorage.getItem(DEVICE_KEY);
+          if (stored) return stored;
+        } catch (_) {}
+        return getCookieValue(ACTIVATION_DEVICE_COOKIE_KEY);
+      }
+
+      async function verifyActivationWithSupabase() {
+        try {
+          const deviceId = getDeviceIdForVerification();
+          if (!deviceId) return false;
+          const select = encodeURIComponent(
+            "id,key_hash,expires_at,revoked,used_at,used_by_device",
+          );
+          const url =
+            `${SUPABASE_URL}/rest/v1/admin_keys?select=${select}` +
+            `&used_by_device=eq.${encodeURIComponent(deviceId)}` +
+            `&order=used_at.desc&limit=1`;
+          const response = await fetch(url, {
+            method: "GET",
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+            },
+          });
+          if (!response.ok) return false;
+          const rows = await response.json();
+          const key = Array.isArray(rows) ? rows[0] : null;
+          if (!key || key.revoked || !key.used_at) return false;
+          if (key.expires_at && new Date(key.expires_at).getTime() <= Date.now()) {
+            return false;
+          }
+          try {
+            localStorage.setItem(ACTIVATION_FLAG_KEY, "1");
+            if (typeof key.key_hash === "string" && key.key_hash.length > 0) {
+              localStorage.setItem(ACTIVATION_HASH_BACKUP_KEY, key.key_hash);
+            }
+            localStorage.setItem(DEVICE_KEY, deviceId);
+          } catch (_) {}
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function hasLocalActivation() {
+        try {
+          if (localStorage.getItem(ACTIVATION_FLAG_KEY) === "1") return true;
+        } catch (_) {}
+        try {
+          const backup = localStorage.getItem(ACTIVATION_HASH_BACKUP_KEY);
+          if (typeof backup === "string" && backup.length > 0) return true;
+        } catch (_) {}
+        return false;
+      }
+
+      function getIndexedDbActivationHash() {
+        return new Promise((resolve) => {
+          try {
+            const request = indexedDB.open(ACTIVATION_DB_NAME, 1);
+            request.onupgradeneeded = () => {
+              request.result.createObjectStore(ACTIVATION_STORE_NAME);
+            };
+            request.onsuccess = () => {
+              try {
+                const db = request.result;
+                const tx = db.transaction(ACTIVATION_STORE_NAME, "readonly");
+                const store = tx.objectStore(ACTIVATION_STORE_NAME);
+                const getReq = store.get("hash");
+                getReq.onsuccess = () => {
+                  const value = getReq.result;
+                  resolve(typeof value === "string" && value.length > 0 ? value : null);
+                };
+                getReq.onerror = () => resolve(null);
+              } catch (_) {
+                resolve(null);
+              }
+            };
+            request.onerror = () => resolve(null);
+          } catch (_) {
+            resolve(null);
+          }
+        });
+      }
+
+      window.addEventListener('load', async () => {
+        restoreActivationFromCookie();
+        const fallbackReady = hasLocalActivation();
+        if (fallbackReady) {
+          window.location.replace("login.html");
+          return;
+        }
+
+        const hash = await getIndexedDbActivationHash();
+        if (hash) {
+          try {
+            localStorage.setItem(ACTIVATION_FLAG_KEY, "1");
+            localStorage.setItem(ACTIVATION_HASH_BACKUP_KEY, hash);
+          } catch (_) {}
+          window.location.replace("login.html");
+          return;
+        }
+
+        const restored = await verifyActivationWithSupabase();
+        if (restored) {
+          window.location.replace("login.html");
+          return;
+        }
+
+        window.location.replace("activate.html");
+      });
+
+      // Reszta theme toggle bez zmian...
+      const themeToggle = document.getElementById("themeToggle");
+      // ... reszta kodu bez zmian
+    </script>
+  </body>
+</html>
